@@ -1,0 +1,390 @@
+"""
+Tests that recordings, and their content, are never lost
+
+The rule being tested: the original recording is deleted only when removal is
+enabled AND a converted file exists on disk.
+
+The real convert() and transcode() methods are run. Only the things they call
+outside of the package (mediainfo, ffmpeg, mkvmerge, comskip, TVDb, Plex) are
+replaced with stand-ins.
+
+Case numbers match the table in the "stop losing recordings and content" plan.
+
+"""
+
+import copy
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from video_utils import comremove, mediainfo, videoconverter
+from video_utils.plex import dvr_converter
+from video_utils.plex import utils as plex_utils
+
+EPISODE = 'Show (2020) - S01E01 - Pilot.ts'
+DATE_NAMED = 'News (2020) - 2024-01-02 03 04 05 - Evening.ts'
+
+MEDIAINFO = {
+    'General': [{'Format': 'MPEG-TS', 'FileSize': 1000}],
+    'Video': [
+        {'StreamOrder': 0, 'Width': 640, 'Height': 480, 'StreamSize': 900},
+    ],
+    'Audio': [
+        {
+            'StreamOrder': 1,
+            'Format': 'AC-3',
+            'Channels': 2,
+            'Language_String3': 'eng',
+        },
+    ],
+}
+
+
+###############################################################################
+# Controls: these describe behavior that is already correct
+
+def test_control_original_removed_after_success(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+) -> None:
+    """Success with removal enabled SHOULD delete the original"""
+
+    original = recording(EPISODE)
+    success, out_file = dvr.converter(no_remove=False).convert(str(original))
+
+    assert success
+    assert Path(out_file).is_file()
+    assert not original.exists()
+
+
+def test_control_original_kept_with_no_remove(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+) -> None:
+    """Success with --no-remove keeps the original; only output is added"""
+
+    original = recording(EPISODE)
+    success, out_file = dvr.converter(no_remove=True).convert(str(original))
+
+    assert success
+    assert set(original.parent.iterdir()) == {original, Path(out_file)}
+
+
+###############################################################################
+# The original must survive each of these
+
+@pytest.mark.parametrize('no_remove', [True, False])
+def test_case1_ffmpeg_failure(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        no_remove: bool,
+) -> None:
+    """Case 1: ffmpeg fails"""
+
+    dvr.pool.returncodes['ffmpeg'] = 1
+    original = recording(EPISODE)
+    success, _ = dvr.converter(no_remove=no_remove).convert(str(original))
+
+    assert not success
+    assert original.exists(), 'Original deleted after ffmpeg failed'
+
+
+@pytest.mark.parametrize('no_remove', [True, False])
+def test_case1_comskip_not_installed(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        no_remove: bool,
+) -> None:
+    """Case 1: commercial detection requested, but comskip is missing"""
+
+    monkeypatch.setattr(comremove, 'COMSKIP', None)
+    original = recording(EPISODE)
+    converter = dvr.converter(no_remove=no_remove, comdetect=True)
+    success, _ = converter.convert(str(original))
+
+    assert not success
+    assert original.exists(), 'Original deleted because comskip is missing'
+
+
+def test_case2_status_from_previous_file(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+) -> None:
+    """Case 2: a skipped file must not inherit the last file's success"""
+
+    converter = dvr.converter(no_remove=False)
+    success, _ = converter.convert(str(recording(EPISODE)))
+    assert success, 'Setup problem: first file should convert'
+
+    # Without audio, transcode() exits before it does any work
+    del dvr.mediainfo['Audio']
+    original = recording('Show (2020) - S01E02 - Second.ts')
+    success, _ = converter.convert(str(original))
+
+    assert original.exists(), 'Original deleted without being converted'
+    assert not success
+
+
+def test_case3_date_named_recording(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+) -> None:
+    """Case 3: date-named files are not renamed, so there is no link"""
+
+    original = recording(DATE_NAMED)
+    success, out_file = dvr.converter(no_remove=True).convert(str(original))
+
+    assert success
+    assert Path(out_file).is_file()
+    assert original.exists(), 'Original deleted despite --no-remove'
+
+
+def test_case5_hard_link_not_supported(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Case 5: the drive does not support hard links"""
+
+    def no_links(*args, **kwargs) -> None:
+        raise OSError('Operation not supported')
+
+    monkeypatch.setattr(plex_utils.os, 'link', no_links)
+    original = recording(EPISODE)
+    dvr.converter(no_remove=True).convert(str(original))
+
+    assert original.exists(), 'Original deleted because linking failed'
+
+
+@pytest.mark.parametrize('no_remove', [True, False])
+def test_case6_no_stream_size(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        no_remove: bool,
+) -> None:
+    """Case 6: mediainfo reports no StreamSize, so file looks invalid"""
+
+    del dvr.mediainfo['Video'][0]['StreamSize']
+    original = recording(EPISODE)
+    dvr.converter(no_remove=no_remove).convert(str(original))
+
+    assert original.exists(), 'Original deleted because it looked invalid'
+
+
+def test_case7_mkvmerge_failure(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+) -> None:
+    """Case 7: HDR file where ffmpeg succeeds but mkvmerge fails"""
+
+    dvr.mediainfo['Video'][0].update(
+        {'Width': 3840, 'Height': 2160, 'HDR_Format_String': 'HDR10'}
+    )
+    dvr.pool.returncodes['mkvmerge'] = 2
+    original = recording(EPISODE)
+    success, _ = dvr.converter(no_remove=False).convert(str(original))
+
+    assert 'mkvmerge' in dvr.pool.programs, 'Setup problem: mkvmerge not run'
+    assert original.exists(), 'Original deleted after mkvmerge failed'
+    assert not success
+
+
+def test_case8_output_already_exists(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+) -> None:
+    """Case 8: an episode is recorded again after it was converted"""
+
+    converter = dvr.converter(no_remove=True)
+    original = recording(EPISODE)
+    success, out_file = converter.convert(str(original))
+    assert success and original.exists(), 'Setup problem: should convert'
+
+    converter.convert(str(original))
+
+    assert Path(out_file).is_file()
+    assert original.exists(), 'Original deleted because output existed'
+
+
+###############################################################################
+# Content must survive commercial removal
+
+def test_case4_show_after_last_commercial(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Case 4: 300 s file with one commercial, from 100 s to 200 s"""
+
+    in_file = recording(EPISODE)
+    edl_file = in_file.with_suffix('.edl')
+    edl_file.write_text('100.00 200.00 0\n')
+
+    converter = dvr.converter(destructive=True)
+    monkeypatch.setattr(converter, 'comskip', lambda *a, **k: str(edl_file))
+    monkeypatch.setattr(comremove, 'get_video_length', lambda _: 300.0)
+
+    assert converter.remove_commercials(str(in_file), chapters=False)
+
+    starts = [
+        cmd[cmd.index('-ss') + 1] for cmd in dvr.pool.commands if '-ss' in cmd
+    ]
+    assert starts == ['0:00:00', '0:03:20'], (
+        'Show from 200 s to the end of the file was not kept'
+    )
+
+
+###############################################################################
+# Fixtures
+
+@pytest.fixture
+def recording(tmp_path: Path) -> Callable[[str], Path]:
+    """Function that creates a dummy recording and returns its path"""
+
+    def create(name: str) -> Path:
+        # Resolve because convert() uses the real path
+        path = tmp_path.resolve() / 'recordings' / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'recording')
+        return path
+
+    return create
+
+
+@pytest.fixture
+def dvr(
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+) -> 'FakeDVR':
+    """DVR environment with everything outside of the package replaced"""
+
+    env = FakeDVR(tmp_path)
+
+    # A new copy each time, like running mediainfo on each file
+    monkeypatch.setattr(
+        mediainfo, 'mediainfo', lambda _: copy.deepcopy(env.mediainfo),
+    )
+    monkeypatch.setattr(mediainfo, 'get_hdr_opts', lambda _: None)
+    monkeypatch.setattr(videoconverter, 'POPENPOOL', env.pool)
+    monkeypatch.setattr(comremove, 'POPENPOOL', env.pool)
+    monkeypatch.setattr(
+        videoconverter.hdr_utils, 'extract_hdr', lambda *a, **k: (None, None),
+    )
+    monkeypatch.setattr(
+        videoconverter.hdr_utils, 'inject_hdr', lambda hevc, *a: hevc,
+    )
+    monkeypatch.setattr(
+        plex_utils._tvdb, 'search', lambda **k: [FakeEpisode(k['seasonEp'])],
+    )
+    monkeypatch.setattr(
+        dvr_converter, 'plex_media_scanner', lambda *a, **k: True,
+    )
+
+    return env
+
+
+###############################################################################
+# Stand-ins
+
+class FakeDVR:
+    """Holds the stand-ins so that tests can adjust them"""
+
+    def __init__(self, tmp_path: Path):
+        self.mediainfo = copy.deepcopy(MEDIAINFO)
+        self.pool = FakePool()
+        self._log_dir = tmp_path
+
+    def converter(self, **kwargs) -> dvr_converter.DVRconverter:
+        """Create a real DVRconverter that logs to the test directory"""
+
+        return dvr_converter.DVRconverter(
+            no_srt=True,
+            transcode_log=str(self._log_dir / 'transcode.log'),
+            comskip_log=str(self._log_dir / 'comskip.log'),
+            **kwargs,
+        )
+
+
+class FakePool:
+    """Stands in for POPENPOOL; no programs are run"""
+
+    threads = 1
+
+    def __init__(self):
+        self.commands = []
+        self.returncodes = {}
+
+    @property
+    def programs(self) -> list[str]:
+        """Names of the programs that were 'run'"""
+
+        return [cmd[0] for cmd in self.commands]
+
+    def popen_async(self, cmd: list[str], **kwargs) -> 'FakeProcess':
+        """Record the command, and create its output file(s) on success"""
+
+        self.commands.append(cmd)
+        returncode = self.returncodes.get(cmd[0], 0)
+        if returncode == 0:
+            for path in _output_files(cmd):
+                Path(path).write_bytes(b'converted')
+        return FakeProcess(returncode)
+
+    def wait(self, *args, **kwargs) -> bool:
+        """All 'processes' finish immediately"""
+
+        return True
+
+
+class FakeProcess:
+    """Stands in for a finished process"""
+
+    def __init__(self, returncode: int):
+        self.returncode = returncode
+
+    def wait(self, *args, **kwargs) -> bool:
+        """Process is already finished"""
+
+        return True
+
+
+class FakeEpisode:
+    """Stands in for episode metadata from TVDb"""
+
+    isEpisode = True
+    Series = 'Show (2020)'
+
+    def __init__(self, season_ep: list[int]):
+        self._season_ep = season_ep
+
+    def get_basename(self) -> str:
+        """Name in the same style as the real class"""
+
+        season, episode = self._season_ep
+        return f'S{season:02d}E{episode:02d} - Pilot.{{tvdb-1}}'
+
+    def addComment(self, text: str) -> None:
+        """Comments are not needed"""
+
+    def write_tags(self, fpath: str) -> None:
+        """Tags are not needed"""
+
+
+def _output_files(cmd: list[str]) -> list[str]:
+    """
+    Get the file(s) that a command would create
+
+    Arguments:
+        cmd (list): Command for ffmpeg or mkvmerge
+
+    Returns:
+        list: Paths of output files
+
+    """
+
+    if cmd[0] == 'mkvmerge':
+        return [cmd[cmd.index('-o') + 1]]
+    # HDR commands write video to a .hevc file and the rest to the last path
+    return [arg for arg in cmd if arg.endswith('.hevc')] + [cmd[-1]]

@@ -42,6 +42,11 @@ dependencies = [
 	"tvdb_v4_official",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
 [project.scripts]
 comremove = "video_utils.comremove:cli"
 MakeMKV_Watchdog = "video_utils.watchdogs.makemkv:cli"
@@ -57,3 +62,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "*" = ["*.yml", "*.ini", "*.ttf"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
