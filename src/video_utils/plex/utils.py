@@ -116,7 +116,8 @@ def plex_dvr_rename(in_file: str, hardlink: bool = True) -> tuple:
             creates hard link to file. Default is to hard link
 
     Returns:
-        Returns path to renamed file and tuple with parsed file information
+        Returns path to renamed file and tuple with parsed file information.
+            The input path is returned if the file could not be renamed.
 
     """
 
@@ -172,7 +173,11 @@ def plex_dvr_rename(in_file: str, hardlink: bool = True) -> tuple:
         try:
             os.link(in_file, new)
         except Exception as err:
-            log.warning('Error creating hard link : %s', err)
+            log.warning(
+                'Error creating hard link, using original file name : %s',
+                err,
+            )
+            return in_file, metadata
     else:
         log.debug('Renaming input file')
         os.replace(in_file, new)
