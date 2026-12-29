@@ -273,6 +273,10 @@ class VideoConverter(ComRemove, MediaInfo, opensubtitles.OpenSubtitles):
 
         """
 
+        # Clear status from any previous file so that an early return cannot be
+        # mistaken for the result of this file
+        self.transcode_status = None
+
         if _sigtermEvent.is_set():
             return False
 
@@ -294,7 +298,6 @@ class VideoConverter(ComRemove, MediaInfo, opensubtitles.OpenSubtitles):
 
         self._start_time = datetime.now()
         self.chapter_file = None
-        self.transcode_status = None
         self._created_files = []
 
         # Set the output file path and file name for inprogress conversion;
@@ -432,6 +435,8 @@ class VideoConverter(ComRemove, MediaInfo, opensubtitles.OpenSubtitles):
             proc.wait()
 
             if proc.returncode != 0:
+                # FFmpeg set this to zero (0), but there is no output file
+                self.transcode_status = proc.returncode
                 self.__log.error(
                     'Issue running mkvmerge! Removing all created files',
                 )
