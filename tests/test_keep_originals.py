@@ -222,12 +222,66 @@ def test_case4_show_after_last_commercial(
 
     assert converter.remove_commercials(str(in_file), chapters=False)
 
-    starts = [
-        cmd[cmd.index('-ss') + 1] for cmd in dvr.pool.commands if '-ss' in cmd
-    ]
-    assert starts == ['0:00:00', '0:03:20'], (
+    assert dvr.pool.segments[-1] == ('0:03:20', None), (
         'Show from 200 s to the end of the file was not kept'
     )
+
+
+@pytest.mark.parametrize(
+    'commercials, length, expected',
+    [
+        pytest.param(
+            [(100, 200)], 300.0,
+            [('0:00:00', '0:01:40'), ('0:03:20', None)],
+            id='middle',
+        ),
+        pytest.param(
+            [(0, 100)], 300.0,
+            [('0:01:40', None)],
+            id='start',
+        ),
+        pytest.param(
+            [(200, 300)], 300.0,
+            [('0:00:00', '0:03:20')],
+            id='end',
+        ),
+        pytest.param(
+            [(200, 299.5)], 300.0,
+            [('0:00:00', '0:03:20')],
+            id='less than a second left',
+        ),
+        pytest.param(
+            [(0, 50), (100, 150), (200, 250)], 300.0,
+            [
+                ('0:00:50', '0:00:50'),
+                ('0:02:30', '0:00:50'),
+                ('0:04:10', None),
+            ],
+            id='several',
+        ),
+    ],
+)
+def test_segments_kept(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        commercials: list[tuple[float, float]],
+        length: float,
+        expected: list[tuple[str, str | None]],
+) -> None:
+    """All of the show is kept; no duration means 'to the end of the file'"""
+
+    in_file = recording(EPISODE)
+    edl_file = in_file.with_suffix('.edl')
+    edl_file.write_text(
+        ''.join(f'{start:0.2f} {end:0.2f} 0\n' for start, end in commercials)
+    )
+    converter = dvr.converter(destructive=True)
+    monkeypatch.setattr(converter, 'comskip', lambda *a, **k: str(edl_file))
+    monkeypatch.setattr(comremove, 'get_video_length', lambda _: length)
+
+    assert converter.remove_commercials(str(in_file), chapters=False)
+    assert dvr.pool.segments == expected
 
 
 def test_commercials_marked_with_chapters(
@@ -390,6 +444,18 @@ class FakePool:
         """Names of the programs that were 'run'"""
 
         return [cmd[0] for cmd in self.commands]
+
+    @property
+    def segments(self) -> list[tuple[str, str | None]]:
+        """Start and duration of each segment that was cut from the video"""
+
+        return [
+            (
+                cmd[cmd.index('-ss') + 1],
+                cmd[cmd.index('-t') + 1] if '-t' in cmd else None,
+            )
+            for cmd in self.commands if '-ss' in cmd
+        ]
 
     @property
     def cut_video(self) -> bool:

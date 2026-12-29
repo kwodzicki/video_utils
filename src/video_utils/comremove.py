@@ -352,13 +352,12 @@ class ComRemove:
                     seg_dura = com_start - seg_start
                     outfile = f"tmp_{fnum:03d}{self.__fileext}"
                     outfile = os.path.join(self.__outdir, outfile)
-                    cmd = [
+                    cmd = cmd_base + [
                         '-ss', str(seg_start),
                         '-t', str(seg_dura),
                         '-c', 'copy',
                         outfile,
                     ]
-                    cmd = cmd_base + cmd
                     tmpfiles.append(outfile)
                     procs.append(
                         POPENPOOL.popen_async(cmd, threads=1)
@@ -369,6 +368,22 @@ class ComRemove:
                 seg_start = com_end
                 info = fid.readline()
                 fnum += 1
+
+        # Keep everything after the last commercial. No duration is set so that
+        # the segment always runs to the end of the file
+        remaining = get_video_length(in_file) - seg_start.total_seconds()
+        if remaining > 1.0:
+            outfile = f"tmp_{fnum:03d}{self.__fileext}"
+            outfile = os.path.join(self.__outdir, outfile)
+            cmd = cmd_base + [
+                '-ss', str(seg_start),
+                '-c', 'copy',
+                outfile,
+            ]
+            tmpfiles.append(outfile)
+            procs.append(
+                POPENPOOL.popen_async(cmd, threads=1)
+            )
 
         POPENPOOL.wait()
         # If one or more of the process failed
