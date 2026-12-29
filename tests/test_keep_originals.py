@@ -25,6 +25,8 @@ from video_utils.plex import utils as plex_utils
 EPISODE = 'Show (2020) - S01E01 - Pilot.ts'
 DATE_NAMED = 'News (2020) - 2024-01-02 03 04 05 - Evening.ts'
 
+RECORDING = b'recording'
+
 MEDIAINFO = {
     'General': [{'Format': 'MPEG-TS', 'FileSize': 1000}],
     'Video': [
@@ -148,10 +150,7 @@ def test_case5_hard_link_not_supported(
 ) -> None:
     """Case 5: the drive does not support hard links"""
 
-    def no_links(*args, **kwargs) -> None:
-        raise OSError('Operation not supported')
-
-    monkeypatch.setattr(plex_utils.os, 'link', no_links)
+    monkeypatch.setattr(plex_utils.os, 'link', _no_links)
     original = recording(EPISODE)
     dvr.converter(no_remove=True).convert(str(original))
 
@@ -214,17 +213,12 @@ def test_case8_output_already_exists(
 def test_case4_show_after_last_commercial(
         dvr: 'FakeDVR',
         recording: Callable[[str], Path],
-        monkeypatch: pytest.MonkeyPatch,
+        one_commercial: None,
 ) -> None:
     """Case 4: 300 s file with one commercial, from 100 s to 200 s"""
 
     in_file = recording(EPISODE)
-    edl_file = in_file.with_suffix('.edl')
-    edl_file.write_text('100.00 200.00 0\n')
-
     converter = dvr.converter(destructive=True)
-    monkeypatch.setattr(converter, 'comskip', lambda *a, **k: str(edl_file))
-    monkeypatch.setattr(comremove, 'get_video_length', lambda _: 300.0)
 
     assert converter.remove_commercials(str(in_file), chapters=False)
 
@@ -234,6 +228,68 @@ def test_case4_show_after_last_commercial(
     assert starts == ['0:00:00', '0:03:20'], (
         'Show from 200 s to the end of the file was not kept'
     )
+
+
+def test_commercials_marked_with_chapters(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        one_commercial: None,
+) -> None:
+    """Default is to mark commercials with chapters, not cut them"""
+
+    converter = dvr.converter(comdetect=True)
+    success, _ = converter.convert(str(recording(EPISODE)))
+
+    assert success
+    assert dvr.pool.used_chapters
+    assert not dvr.pool.cut_video
+
+
+def test_destructive_cuts_link_not_original(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        one_commercial: None,
+) -> None:
+    """Commercials are cut from the hard link; original is not modified"""
+
+    original = recording(EPISODE)
+    converter = dvr.converter(
+        comdetect=True,
+        destructive=True,
+        no_remove=True,
+    )
+    success, _ = converter.convert(str(original))
+
+    assert success
+    assert dvr.pool.cut_video
+    assert original.read_bytes() == RECORDING
+
+
+@pytest.mark.parametrize('can_link', [True, False])
+def test_destructive_without_separate_link(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        one_commercial: None,
+        monkeypatch: pytest.MonkeyPatch,
+        can_link: bool,
+) -> None:
+    """With no separate link, cutting would overwrite the original"""
+
+    if not can_link:
+        monkeypatch.setattr(plex_utils.os, 'link', _no_links)
+
+    # Date-named files are never linked, even if the drive supports it
+    original = recording(DATE_NAMED if can_link else EPISODE)
+    converter = dvr.converter(
+        comdetect=True,
+        destructive=True,
+        no_remove=True,
+    )
+    success, _ = converter.convert(str(original))
+
+    assert original.read_bytes() == RECORDING, 'Original was overwritten'
+    assert success
+    assert dvr.pool.used_chapters
 
 
 ###############################################################################
@@ -247,7 +303,7 @@ def recording(tmp_path: Path) -> Callable[[str], Path]:
         # Resolve because convert() uses the real path
         path = tmp_path.resolve() / 'recordings' / name
         path.parent.mkdir(exist_ok=True)
-        path.write_bytes(b'recording')
+        path.write_bytes(RECORDING)
         return path
 
     return create
@@ -283,6 +339,19 @@ def dvr(
     )
 
     return env
+
+
+@pytest.fixture
+def one_commercial(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every file is 300 s long with one commercial, from 100 s to 200 s"""
+
+    def comskip(self, in_file: str, name: str = '') -> str:
+        edl_file = Path(in_file).with_suffix('.edl')
+        edl_file.write_text('100.00 200.00 0\n')
+        return str(edl_file)
+
+    monkeypatch.setattr(comremove.ComRemove, 'comskip', comskip)
+    monkeypatch.setattr(comremove, 'get_video_length', lambda _: 300.0)
 
 
 ###############################################################################
@@ -321,6 +390,20 @@ class FakePool:
         """Names of the programs that were 'run'"""
 
         return [cmd[0] for cmd in self.commands]
+
+    @property
+    def cut_video(self) -> bool:
+        """Was the video cut into segments?"""
+
+        return any('-ss' in cmd for cmd in self.commands)
+
+    @property
+    def used_chapters(self) -> bool:
+        """Was a chapter file used as an input?"""
+
+        return any(
+            arg.endswith('.chap') for cmd in self.commands for arg in cmd
+        )
 
     def popen_async(self, cmd: list[str], **kwargs) -> 'FakeProcess':
         """Record the command, and create its output file(s) on success"""
@@ -370,6 +453,12 @@ class FakeEpisode:
 
     def write_tags(self, fpath: str) -> None:
         """Tags are not needed"""
+
+
+def _no_links(*args, **kwargs) -> None:
+    """Stands in for os.link() on a drive without hard links"""
+
+    raise OSError('Operation not supported')
 
 
 def _output_files(cmd: list[str]) -> list[str]:

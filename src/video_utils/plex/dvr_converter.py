@@ -49,7 +49,9 @@ class DVRconverter(VideoConverter):
                 could lead to missing pieces of content.
                 By default, will add chapters to output file marking
                 commercial breaks. This enables easy skipping, and does
-                not delete content if commercials misidentified
+                not delete content if commercials misidentified.
+                Chapters are also used if a hard link to the input file could
+                not be created, as cutting would overwrite the original.
             no_remove (bool): If set, input file will NOT be deleted.
                 By default, the input file is deleted, but only after a
                 successful conversion.
@@ -128,10 +130,22 @@ class DVRconverter(VideoConverter):
         if not isRunning():
             return False, None
 
+        # Cutting out commercials overwrites the file being processed. That is
+        # fine for a hard link, but must never be done to the original
+        chapters = not self.destructive
+        if self.destructive and fname == infile:
+            chapters = True
+            if self.comdetect:
+                self.log.warning(
+                    'No hard link to work on; will mark commercials with '
+                    'chapters instead of cutting them: %s',
+                    infile,
+                )
+
         out_file = self.transcode(
             fname,
             metadata=metadata,
-            chapters=not self.destructive,
+            chapters=chapters,
         )
 
         # Remove the hard link, but NOT if the file was never renamed. Must

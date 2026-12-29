@@ -139,10 +139,11 @@ class FFMetaData:
         if len(args) == 1:
             chapter = args[0]
         elif len(args) == 3:
-            if isinstance(args[0], timedelta):
-                start = args[0].total_seconds()
-            if isinstance(args[1], timedelta):
-                end = args[1].total_seconds()
+            start, end, title = args
+            if isinstance(start, timedelta):
+                start = start.total_seconds()
+            if isinstance(end, timedelta):
+                end = end.total_seconds()
 
             chapter = Chapter()
             time_base = kwargs.get('time_base', TIME_BASE)
@@ -156,12 +157,11 @@ class FFMetaData:
                     "time_base must be a string of format 'num/den'!",
                 )
             chapter.time_base = time_base
-            # Get total seconds from timedelta, apply factor,
-            # then convert to integer
+            # Apply factor to seconds, then convert to integer
             chapter.start = round(start * factor)
             # Do same for end time
             chapter.end = round(end * factor)
-            chapter.title = args[2]
+            chapter.title = title
         else:
             raise Exception("Incorrect number of arguments!")
 
