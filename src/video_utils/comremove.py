@@ -43,7 +43,11 @@ class ComRemove:
     # _comskip = ['comskip', '--hwassist', '--cuvid', '--vdpau']
     _comskip = ['comskip']
     _comcut = ['ffmpeg', '-nostdin', '-y', '-i']
-    _comjoin = ['ffmpeg', '-nostdin', '-y', '-i']
+    _comjoin = [
+        'ffmpeg', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i',
+    ]
+    # Copy every stream, in the same order as the input
+    _comcopy = ['-map', '0', '-copy_unknown', '-c', 'copy']
 
     def __init__(self, **kwargs):
         """
@@ -355,7 +359,7 @@ class ComRemove:
                     cmd = cmd_base + [
                         '-ss', str(seg_start),
                         '-t', str(seg_dura),
-                        '-c', 'copy',
+                        *self._comcopy,
                         outfile,
                     ]
                     tmpfiles.append(outfile)
@@ -377,7 +381,7 @@ class ComRemove:
             outfile = os.path.join(self.__outdir, outfile)
             cmd = cmd_base + [
                 '-ss', str(seg_start),
-                '-c', 'copy',
+                *self._comcopy,
                 outfile,
             ]
             tmpfiles.append(outfile)
@@ -400,6 +404,10 @@ class ComRemove:
         """
         Join intermediate files that do NOT contain comercials into one file
 
+        Uses the ffmpeg concat demuxer, which adjusts the timestamps of each
+        file. The concat protocol (i.e., 'concat:file1|file2') does not, which
+        can cause freezes in, or most of the video to be lost from, the output.
+
         Arguments:
             tmpfiles (list): Full paths of intermediate files to join
 
@@ -411,14 +419,23 @@ class ComRemove:
         """
 
         self.__log.info('Joining video segments into one file')
-        infiles = '|'.join(tmpfiles)
-        infiles = f"concat:{infiles}"
         outfile = f"tmp_nocom{self.__fileext}"
         outfile = os.path.join(self.__outdir, outfile)
+        list_file = os.path.join(self.__outdir, 'tmp_segments.txt')
 
-        cmd = self._comjoin + [infiles, '-c', 'copy', '-map', '0', outfile]
+        with open(list_file, mode='w', encoding='utf8') as fid:
+            for fname in tmpfiles:
+                # Segment is empty if it started at the very end of the video
+                if os.path.getsize(fname) == 0:
+                    continue
+                # Must be full path, and single quotes must be escaped
+                fname = os.path.abspath(fname).replace("'", r"'\''")
+                fid.write(f"file '{fname}'\n")
+
+        cmd = self._comjoin + [list_file, *self._comcopy, outfile]
         proc = POPENPOOL.popen_async(cmd)
         proc.wait()
+        file_remove(list_file)
         for fname in tmpfiles:
             self.__log.debug('Deleting temporary file: %s', fname)
             file_remove(fname)
