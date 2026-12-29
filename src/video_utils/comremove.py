@@ -197,7 +197,9 @@ class ComRemove:
             self.__fileext = os.path.splitext(in_file)[-1]
 
         cmd = self._comskip.copy()
-        cmd.append(f'--threads={self.threads}')
+        # If not set, comskip uses the thread_count from the .ini file
+        if self.threads is not None:
+            cmd.append(f'--threads={self.threads}')
         cmd.append(f'--ini={self._get_ini(name=name)}')
 
         # Get file path with no extension

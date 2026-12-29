@@ -284,6 +284,29 @@ def test_segments_kept(
     assert dvr.pool.segments == expected
 
 
+@pytest.mark.parametrize(
+    'threads, expected',
+    [(None, []), (4, ['--threads=4'])],
+)
+def test_comskip_threads(
+        dvr: 'FakeDVR',
+        recording: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        threads: int | None,
+        expected: list[str],
+) -> None:
+    """Only set threads if requested; comskip fails if given 'None'"""
+
+    monkeypatch.setattr(comremove, 'COMSKIP', 'comskip')
+    dvr.pool.returncodes['comskip'] = 1  # No commercials found
+
+    converter = dvr.converter(threads=threads)
+    converter.comskip(str(recording(EPISODE)))
+
+    cmd, = dvr.pool.commands
+    assert [arg for arg in cmd if arg.startswith('--threads')] == expected
+
+
 def test_commercials_marked_with_chapters(
         dvr: 'FakeDVR',
         recording: Callable[[str], Path],
