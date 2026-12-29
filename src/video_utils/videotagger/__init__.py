@@ -21,6 +21,15 @@ from . import series as _series
 from . import episode as _episode
 
 SEASONEP = re.compile(r'[sS](\d{2,})[eE](\d{2,})')
+TVDB_ORDERS = (
+    'official',
+    'dvd',
+    'absolute',
+    'alternate',
+    'regional',
+    'altdvd',
+    'alttwo',
+)
 
 
 class TMDb(BaseAPI):
@@ -136,7 +145,7 @@ class TVDb(BaseAPI):
         episode=None,
         seasonEp=None,
         year=None,
-        dvdOrder=None,
+        order=None,
         page=None,
         nresults=10,
         **kwargs,
@@ -223,34 +232,31 @@ class TVDb(BaseAPI):
         if seasonEp is None:
             return series
 
-        if isinstance(dvdOrder, bool):
-            self.__log.debug("User requested 'dvdOrder=%s'", dvdOrder)
+        if isinstance(order, str):
+            self.__log.debug("User requested '%s' episode ordering", order)
             # If bool type, then user set, so use their option
             tmp = _episode.TVDbEpisode(
                 series,
                 *seasonEp,
-                dvdOrder=dvdOrder,
+                order=order,
                 **kwargs,
             )
             return [tmp]
 
-        self.__log.debug("Comparing aired and DVD order")
-        # We want to get DVD and Aired order and compare episode names
-        aired = _episode.TVDbEpisode(
-            series,
-            *seasonEp,
-            dvdOrder=False,
-            **kwargs,
-        )
-        dvd = _episode.TVDbEpisode(
-            series,
-            *seasonEp,
-            dvdOrder=True,
-            **kwargs,
-        )
+        self.__log.debug("Comparing orderings")
+        res = {
+            key: _episode.TVDbEpisode(
+                series,
+                *seasonEp,
+                order=key,
+                **kwargs,
+            )
+            for key in TVDB_ORDERS
+        }
 
-        if aired == dvd:
-            return [aired]
+        # If all values are same, then all orderings match; just return first
+        if len(set(res.values())) == 1:
+            return res[:1]
 
         return [
             compare_aired_dvd(title, year, seasonEp, episode, aired, dvd)
@@ -367,7 +373,7 @@ def getMetaData(fpath=None, dbID=None, seasonEp=None, version='', **kwargs):
     return out
 
 
-def compare_aired_dvd(title, year, season_ep, episode, aired, dvd):
+def compare_aired_dvd(title, year, season_ep, episode, orders: dict):
     """
     Compare aired and dvd order
 
@@ -378,15 +384,15 @@ def compare_aired_dvd(title, year, season_ep, episode, aired, dvd):
             Will be None is determined to be movie.
         episode (str) : Name of the episode of the series.
             Will be None is determined to be movie.
-        aired (list) : List of aired-order results returned from search
-        dvd (list) : List of dvd-order results fretruend from search
+        orders (dict): dict of Order type (TVDb) with vals being dicts of
+            search results.
 
     """
 
     log = logging.getLogger(__name__)
 
     # If made here, we have one (1) result for both aired and dvd, so
-    # check if season_ep si defined. If not, then assume movie and return
+    # check if season_ep is defined. If not, then assume movie and return
     if season_ep is None or episode is None:
         return _movie.get_basename(title, year), None
 
