@@ -5,6 +5,7 @@ Classes for episode information
 
 import logging
 import os
+from difflib import SequenceMatcher
 
 from .base_item import BaseItem
 from .series import TMDbSeries, TVDbSeries
@@ -12,6 +13,9 @@ from .parsers import parse_info
 from .utils import replace_chars
 
 SEFMT = 'S{:02d}E{:02d} - {}'
+
+# How similar titles must be to be the same; from zero (0) to one (1)
+MIN_SIMILARITY = 0.8
 
 
 def get_basename(
@@ -206,8 +210,19 @@ class TMDbEpisode(BaseEpisode):
 class TVDbEpisode(BaseEpisode):
     """Object for episode information from TVDb"""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(
+            self,
+            *args,
+            order: str | None = None,
+            file_title: str | None = None,
+            dvdOrder: bool = False,
+            **kwargs,
+    ):
         """
+        If an order is requested, then the episode must be in that order and
+        must match the title from the file name (if there is one). Otherwise,
+        no information is loaded and the object is False.
+
         Arguments:
             seriesID (int, TVDbSeries): The series ID from themoviedb.com,
                 OR a Series object.
@@ -215,8 +230,12 @@ class TVDbEpisode(BaseEpisode):
             episodeNum (int): Episode number of episode
 
         Keyword arguments:
-            dvdOrder (bool): Set to use dvdOrder from TVDb;
-                default is airedOrder
+            order (str): Any name for the TVDb episode order that the season
+                and episode number are from. Default is aired order.
+            file_title (str): Episode title from the file name; used to check
+                that the correct episode was found.
+            dvdOrder (bool): Same as using order='dvd'; ignored if order is
+                set.
             **kwargs: Various, none used
 
         """
@@ -241,80 +260,136 @@ class TVDbEpisode(BaseEpisode):
             if isinstance(args[0], TVDbSeries) else
             TVDbSeries(args[0])
         )
-
-        dvdOrder = kwargs.get('dvdOrder', False)
-        json = None
-        if dvdOrder:
-            # Search using supplied season/episode as dvd season/episode
-            URL = self.TVDb_URLEpisode.format(self.Series.URL, 'dvd')
-            json = self._get_json(
-                URL,
-                season=args[1],
-                episodeNumber=args[2],
-            )
-            if json is None:
-                self.__log.warning(
-                    'TVDb search based on DVD order failed, '
-                    'falling back to aired order'
-                )
-
-        if json is None:
-            dvdOrder = False
-            URL = self.TVDb_URLEpisode.format(self.Series.URL, 'official')
-            json = self._get_json(
-                URL,
-                season=args[1],
-                episodeNumber=args[2],
-            )
-
-        if json is None:
+        if not self.Series:
+            self.__log.error('Series not found: %s', self.Series.URL)
             return
 
-        ep_info = json.get('episodes', [])
-        if len(ep_info) == 0:
-            self.__log.error("No episode found!")
-            return
-        if len(ep_info) > 1:
-            self.__log.error("More than one (1) episode found!")
-            return
+        if order is None and dvdOrder:
+            order = 'dvd'
 
-        ep_id = ep_info[0].get('id', None)
-        if ep_id is None:
-            self.__log.error("Episode ID is not defined!")
+        basic = self._find(int(args[1]), int(args[2]), order, file_title)
+        if basic is None:
             return
 
-        self.URL = self.TVDb_URLEpisode.format(self.TVDb_URLBase, ep_id)
-        json = self._get_json(
-            f"{self.URL}/extended",
-            season=args[1],
-            episodeNumber=args[2],
-        )
-
-        if json is None:
+        self.URL = self.TVDb_URLEpisode.format(self.TVDb_URLBase, basic['id'])
+        details = self._get_json(f"{self.URL}/extended")
+        if details is None:
             self.__log.error("Failed to get episode information")
             return
 
-        info = parse_info(json, **self.KWARGS)
+        if order is not None:
+            # A lookup by ID ignores the order. It gives the aired numbers, or
+            # no season at all if the episode is not in aired order, so use
+            # the numbers from the order.
+            details['seasonNumber'] = basic['seasonNumber']
+            details['number'] = basic['number']
+
+        info = parse_info(details, **self.KWARGS)
         if info is None:
             return
 
         self._data.update(info)
 
-        # # If more than one result in data list
-        # if len(json['data']) > 1:
-        #     ref = {key: to_list(val) for key, val in ref.items()}
+    def _find(
+            self,
+            season: int,
+            episode: int,
+            order: str | None,
+            file_title: str | None,
+    ) -> dict | None:
+        """
+        Find the episode, and check its title against the file name
 
-        #     for extra in json['data'][1:]:
-        #         for key in ref.keys():
-        #             extra_val = extra.get(key, None)
-        #             if extra_val is None:
-        #                 continue
-        #             ref[key] += to_list(extra_val)
-        # json = ref
+        Args:
+            season (int): Season number in the order
+            episode (int): Episode number in the order
+            order (str): Any name for the order that was requested. None if
+                not requested, which uses aired order and allows any title
+            file_title (str): Episode title from the file name, if any
 
-        # actors = self._get_json(self.Series.URL + '/actors')
-        # if actors is not None and 'errors' not in actors:
-        #     json['credits'] = {'cast': actors['data']}
-        # info = parse_info(json, dvdOrder=dvdOrder, **extra_kws)
-        # if info is not None:
-        #     self._data.update(info)
+        Returns:
+            dict: Basic information for the episode. None if not found, or if
+                the title does not match in an order that was requested
+
+        """
+
+        requested = order is not None
+        if requested:
+            try:
+                order = self.Series.resolve_order(order)
+            except ValueError as err:
+                self.__log.error('%s', err)
+                return None
+        else:
+            order = 'official'
+
+        number = f'S{season:02d}E{episode:02d}'
+        basic = self.Series.find_episode(season, episode, order)
+        if basic is None:
+            self.__log.error('No %s found in %s order!', number, order)
+            return None
+
+        if not file_title:
+            if requested:
+                self.__log.warning(
+                    'No title in file name to check, assuming %s in %s order '
+                    'is correct: %s',
+                    number,
+                    order,
+                    basic['name'],
+                )
+            return basic
+
+        similarity = title_similarity(
+            file_title,
+            basic['name'],
+            truncate=requested,
+        )
+        if similarity >= MIN_SIMILARITY:
+            return basic
+
+        self.__log.log(
+            logging.ERROR if requested else logging.WARNING,
+            "Title in file name does not match %s in %s order: '%s' vs. '%s'",
+            number,
+            order,
+            file_title,
+            basic['name'],
+        )
+        return None if requested else basic
+
+
+def title_similarity(
+        file_title: str,
+        title: str,
+        truncate: bool = False,
+) -> float:
+    """
+    Compare the episode title in a file name to the one from a database
+
+    Differences in case, spaces, and characters that are not allowed in file
+    names are ignored.
+
+    Args:
+        file_title (str): Title from the file name
+        title (str): Title from the database
+        truncate (bool): Set to cut the database title to the length of the
+            title in the file name, as titles in file names can be shortened
+
+    Returns:
+        float: Similarity, from zero (0) to one (1)
+
+    """
+
+    file_title = _clean_title(file_title)
+    title = _clean_title(title)
+    if truncate:
+        title = title[:len(file_title)]
+    return SequenceMatcher(None, file_title, title).ratio()
+
+
+def _clean_title(title: str) -> str:
+    """Make the same changes to a title as when it is used in a file name"""
+
+    title = replace_chars(title.replace('.', '_'))
+    return ' '.join(title.lower().split())

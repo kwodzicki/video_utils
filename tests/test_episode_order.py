@@ -23,7 +23,8 @@ import pytest
 from video_utils import videotagger
 from video_utils.plex import utils as plex_utils
 from video_utils.videotagger import api, base_item, cli
-from video_utils.videotagger.episode import TVDbEpisode
+from video_utils.videotagger.episode import TVDbEpisode, title_similarity
+from video_utils.videotagger.series import TVDbSeries
 
 SERIES = 'The Office (US)'
 SERIES_ID = 73244
@@ -232,6 +233,19 @@ def test_unknown_order(
     assert 'Superfan Order' in errors
 
 
+def test_ambiguous_order(tvdb: 'FakeTVDb') -> None:
+    """A name that is used for two orders is refused, not guessed"""
+
+    series = TVDbSeries(DBID)
+    for order in ('altdvd', 'alttwo'):
+        for season in series.seasons[order]:
+            season['type']['alternateName'] = 'Special Order'
+
+    assert series.resolve_order('alttwo') == 'alttwo'
+    with pytest.raises(ValueError):
+        series.resolve_order('special')
+
+
 def test_no_fallback_to_aired(tvdb: 'FakeTVDb') -> None:
     """There is no DVD S04E15, so the aired S04E15 must not be used"""
 
@@ -256,6 +270,22 @@ def test_requested_order_short_title(tvdb: 'FakeTVDb') -> None:
 
     episode = _only(_search('Pilot', (1, 1), order='alttwo'))
     assert episode.id == PILOT_EXTENDED
+
+
+@pytest.mark.parametrize(
+    'file_title, title',
+    [
+        ('did i stutter', 'Did I Stutter?'),
+        ('Dwight K_ Schrute, (Acting) Manager', None),
+        ('Turf War and Peace', 'Turf War & Peace'),
+        ('Who  What', 'Who: What'),
+    ],
+)
+def test_same_title_in_file_name(file_title: str, title: str | None) -> None:
+    """Characters that change in file names do not make titles differ"""
+
+    title = title or file_title.replace('_', '.')
+    assert title_similarity(file_title, title) == 1
 
 
 def test_requested_order_no_title(
@@ -490,6 +520,28 @@ def test_file_with_requested_order(tvdb: 'FakeTVDb') -> None:
 
     assert episode.id == LOCAL_AD
     assert episode.get_basename() == 'S04E05 - Local Ad.{tvdb-73244}'
+
+
+def test_file_with_dvd_order(tvdb: 'FakeTVDb') -> None:
+    """The older keyword is the same as requesting DVD order"""
+
+    assert _from_file('S04E05 - Local Ad.mkv', dvdOrder=True).id == LOCAL_AD
+
+
+def test_file_without_title(tvdb: 'FakeTVDb') -> None:
+    """MakeMKV files have only the ID and number, so the number is used"""
+
+    name = f'{DBID}.S04E05.mkv'
+
+    assert videotagger.getMetaData(name).id == LAUNCH_PARTY_1
+    assert videotagger.getMetaData(name, order='dvd').id == LOCAL_AD
+
+
+def test_file_series_not_found(tvdb: 'FakeTVDb') -> None:
+    """There is no metadata if only the series cannot be found"""
+
+    tvdb.failing = f'series/{SERIES_ID}/extended'
+    assert _from_file('S01E01 - Pilot.mkv') is None
 
 
 @pytest.mark.parametrize(

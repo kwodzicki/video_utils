@@ -9,18 +9,6 @@ import re
 from .api import IMAGE_KEYS
 from .person import Person
 
-# Dictionary for converting episode ordering (aired or DVD) to standard format
-TVDbOrder = {
-    'airedOrder': {
-        'airedSeason': 'season_number',
-        'airedEpisodeNumber': 'episode_number',
-    },
-    'dvdOrder': {
-        'dvdSeason': 'season_number',
-        'dvdEpisodeNumber': 'episode_number',
-    },
-}
-
 TVDb2Stnd = {
     'episodeName': 'name',
     'firstAired': 'air_date',
@@ -58,11 +46,6 @@ def standardize(info, **kwargs):
             info[keys[key]] = info.pop(key)
 
     if tvdb:
-        key = 'dvdOrder' if kwargs.get('dvdOrder', False) else 'airedOrder'
-        keys = TVDbOrder[key]
-        for key in info_keys:
-            if key in keys:
-                info[keys[key]] = info.pop(key)
         return tvdb2tmdb(info)
 
     return info

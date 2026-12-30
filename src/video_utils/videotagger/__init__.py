@@ -19,17 +19,11 @@ from .person import Person
 from . import movie as _movie
 from . import series as _series
 from . import episode as _episode
+from .series import TVDB_ORDERS
 
 SEASONEP = re.compile(r'[sS](\d{2,})[eE](\d{2,})')
-TVDB_ORDERS = (
-    'official',
-    'dvd',
-    'absolute',
-    'alternate',
-    'regional',
-    'altdvd',
-    'alttwo',
-)
+# Episode title in a file name; e.g., 'S01E01 - Pilot.mkv'
+EPISODE_TITLE = re.compile(SEASONEP.pattern + r'\s+-\s+([^.]+)')
 
 
 class TMDb(BaseAPI):
@@ -238,11 +232,11 @@ class TVDb(BaseAPI):
 
         if isinstance(order, str):
             self.__log.debug("User requested '%s' episode ordering", order)
-            # If bool type, then user set, so use their option
             tmp = _episode.TVDbEpisode(
                 series,
                 *seasonEp,
                 order=order,
+                file_title=episode,
                 **kwargs,
             )
             return [tmp] if tmp else []
@@ -308,6 +302,9 @@ def getMetaData(fpath=None, dbID=None, seasonEp=None, version='', **kwargs):
             information parsed from file name
         seasonEP (tuple,list): Season and episode number
         version (str): Version for movie; e.g., Extended Edition
+        order (str): Any name for the TVDb episode order that the season and
+            episode number are from. If set, then the title in the file name
+            must match the episode. Default is aired order.
 
     Returns:
         A TMDbMovie, TMDbEpisode, TVDbMovie, or TVDbEpisode object. None if
@@ -364,7 +361,13 @@ def getMetaData(fpath=None, dbID=None, seasonEp=None, version='', **kwargs):
     out = None
     if dbID[:4] == 'tvdb':
         if len(seasonEp) == 2:
-            out = _episode.TVDbEpisode(dbID, *seasonEp, **kwargs)
+            title = EPISODE_TITLE.search(fbase) if fpath else None
+            out = _episode.TVDbEpisode(
+                dbID,
+                *seasonEp,
+                file_title=title.group(3) if title else None,
+                **kwargs,
+            )
         else:
             out = _movie.TVDbMovie(dbID, version=version, **kwargs)
     elif dbID[:4] == 'tmdb':
