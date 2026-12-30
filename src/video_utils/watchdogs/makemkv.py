@@ -17,6 +17,7 @@ from threading import Thread
 
 from .. import __version__, log
 from ..videoconverter import VideoConverter
+from ..videotagger import getMetaData
 from ..plex.plex_media_scanner import plex_media_scanner
 from ..config import BASEPARSER, MakeMKVFMT, get_transcode_log, get_comskip_log
 from ..utils import isRunning
@@ -106,6 +107,10 @@ class MakeMKV_Watchdog(BaseWatchdog):
         """
         Actual process a file
 
+        A file is only converted if metadata are found for it. If not, then
+        the ID in the file name is likely wrong or missing, so the file is
+        left as is so that the name can be fixed.
+
         Arguments:
             fpath (str) : Full path of file to transcode
 
@@ -118,14 +123,22 @@ class MakeMKV_Watchdog(BaseWatchdog):
             return
 
         try:
-            out_file = self.converter.transcode(fpath)
+            metadata = getMetaData(fpath)
+            if metadata is None:
+                self.log.error(
+                    'No metadata found, so file was NOT converted. Check the '
+                    'database ID in its name: %s',
+                    fpath,
+                )
+                return
+            out_file = self.converter.transcode(fpath, metadata=metadata)
         except:
             self.log.exception('Failed to convert file')
             return
 
         if isinstance(out_file, str) and isRunning():
             plex_media_scanner(
-                'TV Shows' if self.converter.metadata.isEpisode else 'Movies',
+                'TV Shows' if metadata.isEpisode else 'Movies',
                 path=os.path.dirname(out_file)
             )
 
