@@ -379,6 +379,33 @@ def test_failed_order_is_skipped(tvdb: 'FakeTVDb') -> None:
     assert _only(_search('Local Ad', (4, 5))).id == LOCAL_AD
 
 
+def test_best_order_poor_match(
+        tvdb: 'FakeTVDb',
+        caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The closest title is used, but a warning shows that it is not close"""
+
+    episode = _only(_search('Zzz', (4, 5)))
+
+    warnings = _messages(caplog, logging.WARNING)
+    assert 'Zzz' in warnings
+    assert episode.title in warnings
+
+
+@pytest.mark.parametrize('order', [None, 'dvd'])
+def test_episode_without_title(
+        tvdb: 'FakeTVDb',
+        monkeypatch: pytest.MonkeyPatch,
+        order: str | None,
+) -> None:
+    """An episode that has no title on TVDb yet is not used"""
+
+    monkeypatch.setitem(EPISODES, 1, (None, {'official': (9, 1)}))
+    monkeypatch.setitem(EPISODES, 2, (None, {'dvd': (9, 1)}))
+
+    assert _search('New Guys', (9, 1), order=order) == []
+
+
 ###############################################################################
 # Nothing found, and errors (problems 6, 7, 8, 9 and 10)
 

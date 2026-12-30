@@ -19,7 +19,6 @@ from .person import Person
 from . import movie as _movie
 from . import series as _series
 from . import episode as _episode
-from .series import TVDB_ORDERS
 
 SEASONEP = re.compile(r'[sS](\d{2,})[eE](\d{2,})')
 # Episode title in a file name; e.g., 'S01E01 - Pilot.mkv'
@@ -147,6 +146,26 @@ class TVDb(BaseAPI):
         """
         Search TVDb for a given Movie or TV episode
 
+        Keyword arguments:
+            title (str): Title of the series
+            kind (str): Type of item to search for. Default is 'series'
+            episode (str): Title of the episode; used to check that the
+                correct episode was found
+            seasonEp (tuple): Season and episode number
+            year (int): Year that the series first aired
+            order (str): Any name for the TVDb episode order that the season
+                and episode number are from. If set, then the episode title
+                must match. Default is to use the order with the closest
+                episode title.
+            page (int): Page of the search results to get
+            nresults (int): Maximum number of search results to check
+            **kwargs: Passed to the TVDbSeries and TVDbEpisode classes
+
+        Returns:
+            list: The matching TVDbEpisode; empty if nothing was found. If
+                seasonEp is not set, then the matching TVDbSeries is returned
+                instead of a list.
+
         """
 
         if title is None:
@@ -242,23 +261,12 @@ class TVDb(BaseAPI):
             return [tmp] if tmp else []
 
         self.__log.debug("Comparing orderings")
-        res = {
-            key: _episode.TVDbEpisode(
-                series,
-                *seasonEp,
-                order=key,
-                **kwargs,
-            )
-            for key in TVDB_ORDERS
-        }
+        basic = best_order_match(series, *seasonEp, episode)
+        if basic is None:
+            return []
 
-        # If all values are same, then all orderings match; just return first
-        if len(set(res.values())) == 1:
-            return res[:1]
-
-        return [
-            compare_aired_dvd(title, year, seasonEp, episode, aired, dvd)
-        ]
+        tmp = _episode.TVDbEpisode(series, *seasonEp, basic=basic, **kwargs)
+        return [tmp] if tmp else []
 
     def byIMDb(self, IMDbID, season=None, episode=None, **kwargs):
         """
@@ -385,41 +393,68 @@ def getMetaData(fpath=None, dbID=None, seasonEp=None, version='', **kwargs):
     return out
 
 
-def compare_aired_dvd(title, year, season_ep, episode, orders: dict):
+def best_order_match(
+        series: _series.TVDbSeries,
+        season: int,
+        episode: int,
+        title: str | None,
+) -> dict | None:
     """
-    Compare aired and dvd order
+    Find an episode when the order that its number is from is not known
 
-    Arguments:
-        title (str) : Title of the series/movie
-        year (int) : Release year of the series/movie
-        season_ep (list) : The [season #, episode #] for the series/movie.
-            Will be None is determined to be movie.
-        episode (str) : Name of the episode of the series.
-            Will be None is determined to be movie.
-        orders (dict): dict of Order type (TVDb) with vals being dicts of
-            search results.
+    The number is looked up in each order that the series has, and the episode
+    with the title closest to the one from the file name is used. The search
+    stops at the first title that is the same, and aired order is first.
+
+    Args:
+        series (TVDbSeries): Series that the episode is in
+        season (int): Season number of the episode
+        episode (int): Episode number
+        title (str): Episode title from the file name. If there is no title to
+            compare, then only aired order is used
+
+    Returns:
+        dict: Basic information for the episode, with the season and episode
+            number in the order where it was found. None if not found
 
     """
 
     log = logging.getLogger(__name__)
+    number = f'S{season:02d}E{episode:02d}'
 
-    # If made here, we have one (1) result for both aired and dvd, so
-    # check if season_ep is defined. If not, then assume movie and return
-    if season_ep is None or episode is None:
-        return _movie.get_basename(title, year), None
+    if not title:
+        log.warning('No episode title to compare, assuming aired order')
+        basic = series.find_episode(season, episode)
+        if basic is None:
+            log.error('No %s found in aired order!', number)
+        return basic
 
-    # If made here, the matches for both aired and dvd order of episode
-    # so we get episode title match for aired order title dvd order tile
-    # versus the file name episode tiltle
-    aired_ratio = SequenceMatcher(None, episode, aired.title).ratio()
-    dvd_ratio = SequenceMatcher(None, episode, dvd.title).ratio()
+    matches = []
+    for order in series.orders(season):
+        basic = series.find_episode(season, episode, order)
+        if basic is None:
+            continue
+        similarity = _episode.title_similarity(title, basic['name'])
+        matches.append((similarity, order, basic))
+        if similarity == 1:
+            break
 
-    # If the similarity ratio for aired is >= DVD, assume aired order, else dvd
-    if aired_ratio >= dvd_ratio:
-        log.info('Assuming aired order based on episode file name')
-        return aired
+    if not matches:
+        log.error('No %s found in any order!', number)
+        return None
 
-    log.info('Assuming dvd order based on episode file name')
-    return dvd
+    # The first is used if there is a tie, so aired order wins
+    similarity, order, basic = max(matches, key=lambda match: match[0])
+    if similarity < _episode.MIN_SIMILARITY:
+        log.warning(
+            "No good match for %s, using closest title from %s order: "
+            "'%s' vs. '%s'",
+            number,
+            order,
+            title,
+            basic['name'],
+        )
+    else:
+        log.info('Assuming %s order based on episode title', order)
 
-#    return metadata.get_basename(), metadata
+    return basic

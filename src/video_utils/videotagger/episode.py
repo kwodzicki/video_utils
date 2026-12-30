@@ -216,6 +216,7 @@ class TVDbEpisode(BaseEpisode):
             order: str | None = None,
             file_title: str | None = None,
             dvdOrder: bool = False,
+            basic: dict | None = None,
             **kwargs,
     ):
         """
@@ -236,6 +237,8 @@ class TVDbEpisode(BaseEpisode):
                 that the correct episode was found.
             dvdOrder (bool): Same as using order='dvd'; ignored if order is
                 set.
+            basic (dict): Basic information from TVDbSeries.find_episode(), if
+                the episode was already found. It is not checked again.
             **kwargs: Various, none used
 
         """
@@ -267,7 +270,8 @@ class TVDbEpisode(BaseEpisode):
         if order is None and dvdOrder:
             order = 'dvd'
 
-        basic = self._find(int(args[1]), int(args[2]), order, file_title)
+        if basic is None:
+            basic = self._find(int(args[1]), int(args[2]), order, file_title)
         if basic is None:
             return
 
@@ -277,10 +281,10 @@ class TVDbEpisode(BaseEpisode):
             self.__log.error("Failed to get episode information")
             return
 
-        if order is not None:
+        if order is not None or not _in_aired_order(details):
             # A lookup by ID ignores the order. It gives the aired numbers, or
             # no season at all if the episode is not in aired order, so use
-            # the numbers from the order.
+            # the numbers from the order where it was found.
             details['seasonNumber'] = basic['seasonNumber']
             details['number'] = basic['number']
 
@@ -361,7 +365,7 @@ class TVDbEpisode(BaseEpisode):
 
 def title_similarity(
         file_title: str,
-        title: str,
+        title: str | None,
         truncate: bool = False,
 ) -> float:
     """
@@ -388,8 +392,18 @@ def title_similarity(
     return SequenceMatcher(None, file_title, title).ratio()
 
 
-def _clean_title(title: str) -> str:
+def _in_aired_order(details: dict) -> bool:
+    """Check if the full details of an episode have aired order"""
+
+    return any(
+        season['type']['type'] == 'official'
+        for season in details.get('seasons') or []
+    )
+
+
+def _clean_title(title: str | None) -> str:
     """Make the same changes to a title as when it is used in a file name"""
 
-    title = replace_chars(title.replace('.', '_'))
+    # An episode on TVDb may not have a title yet
+    title = replace_chars((title or '').replace('.', '_'))
     return ' '.join(title.lower().split())
