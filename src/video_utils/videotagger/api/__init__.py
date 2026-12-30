@@ -5,6 +5,8 @@ Base API class for TVDb and TMDb
 
 import logging
 import json
+import time
+from threading import Lock
 from urllib.parse import urlencode
 
 import requests
@@ -25,6 +27,10 @@ IMAGE_KEYS = [
 
 # Timeout for requests; in seconds
 KEYS = Keys()
+
+# How long to use a TVDb login for before getting a new one; in seconds. They
+# last for one month, but a watchdog can run for longer than that
+TVDB_LOGIN_LIFETIME = 7 * 24 * 60 * 60
 
 
 class BaseAPI:
@@ -49,6 +55,11 @@ class BaseAPI:
 
     TIMEOUT = 600.0
 
+    # One TVDb login is shared by all objects; use the tvdb property to get it
+    _tvdb_lock = Lock()
+    _tvdb_client = None
+    _tvdb_login_time = 0.0
+
     def __init__(self, *args, **kwargs):
         """
         Arguments:
@@ -60,23 +71,35 @@ class BaseAPI:
         """
 
         self.__log = logging.getLogger(__name__)
-        self._tvdb = None
 
     @property
-    def tvdb(self):
-        if self._tvdb is not None:
-            return self._tvdb
+    def tvdb(self) -> tvdb_api.TVDB | None:
+        """
+        TVDb client that is shared by all objects
 
-        try:
-            self._tvdb = tvdb_api.TVDB(
-                getattr(KEYS, 'TVDb_API_KEY', ''),
-                pin=getattr(KEYS, 'TVDb_API_PIN', ''),
-            )
-        except Exception as err:
-            self.__log.error("Failed to log into TVDb: %s", err)
-            return None
+        Logs in if needed. A failed login is not remembered, so the next
+        request will try again. If it was an attempt to replace an old login,
+        then the old one is still used.
 
-        return self._tvdb
+        Returns:
+            TVDb client, or None if have never been able to log in
+
+        """
+
+        with BaseAPI._tvdb_lock:
+            age = time.monotonic() - BaseAPI._tvdb_login_time
+            if BaseAPI._tvdb_client is None or age > TVDB_LOGIN_LIFETIME:
+                try:
+                    BaseAPI._tvdb_client = tvdb_api.TVDB(
+                        getattr(KEYS, 'TVDb_API_KEY', ''),
+                        pin=getattr(KEYS, 'TVDb_API_PIN', ''),
+                    )
+                except Exception as err:
+                    self.__log.error("Failed to log into TVDb: %s", err)
+                else:
+                    BaseAPI._tvdb_login_time = time.monotonic()
+
+            return BaseAPI._tvdb_client
 
     def _get_request(self, url, **params):
         """
@@ -127,10 +150,29 @@ class BaseAPI:
         )
         return self._close_request(resp)
 
-    def _get_request_tvdb(self, url, params):
+    def _get_request_tvdb(self, url: str, params: dict) -> dict | list | None:
+        """
+        Request data from TVDb
+
+        Args:
+            url (str): URL for request
+            params (dict): Parameters to add to the URL
+
+        Returns:
+            Data from TVDb, or None if the login or request failed
+
+        """
+
+        client = self.tvdb
+        if client is None:
+            return None
 
         url = url + "?" + urlencode(params)
-        return self.tvdb.request.make_request(url)
+        try:
+            return client.request.make_request(url)
+        except Exception as error:
+            self.__log.warning('Request failed: %s', error)
+            return None
 
     def _close_request(self, resp):
         """

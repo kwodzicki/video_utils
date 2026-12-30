@@ -38,6 +38,10 @@ def tag_file(args):
         seasonEp=args.season_episode,
         dvdOrder=args.dvdOrder,
     )
+    if metadata is None:
+        log.error('File was NOT tagged: %s', args.path)
+        return False
+
     try:
         metadata.addComment(
             f'Metadata written with {pkg_name} version {__version__}.'

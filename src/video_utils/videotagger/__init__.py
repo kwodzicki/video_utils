@@ -167,9 +167,9 @@ class TVDb(BaseAPI):
             params['page'] = page
 
         json = self._get_json(self.TVDb_URLSearch, **params)
-        if len(json) == 0:
+        if not json:
             self.__log.error("No JSON data returned by search")
-            return json
+            return []
 
         # Take first nresults
         best_ratio = 0.0
@@ -183,6 +183,10 @@ class TVDb(BaseAPI):
                 int(item['tvdb_id']),
                 **kwargs,
             )
+            if not item:
+                self.__log.debug('Failed to get series information, skipping')
+                continue
+
             # Check item season info against user requested season number
             if isinstance(item, _series.TVDbSeries) and seasonEp is not None:
                 if not item.seasons:
@@ -241,7 +245,7 @@ class TVDb(BaseAPI):
                 order=order,
                 **kwargs,
             )
-            return [tmp]
+            return [tmp] if tmp else []
 
         self.__log.debug("Comparing orderings")
         res = {
@@ -306,7 +310,8 @@ def getMetaData(fpath=None, dbID=None, seasonEp=None, version='', **kwargs):
         version (str): Version for movie; e.g., Extended Edition
 
     Returns:
-        A TMDbMovie, TMDbEpisode, TVDbMovie, or TVDbEpisode object
+        A TMDbMovie, TMDbEpisode, TVDbMovie, or TVDbEpisode object. None if
+            nothing was found
 
     """
 
@@ -367,6 +372,10 @@ def getMetaData(fpath=None, dbID=None, seasonEp=None, version='', **kwargs):
             out = _episode.TMDbEpisode(dbID, *seasonEp, **kwargs)
         else:
             out = _movie.TMDbMovie(dbID, version=version, **kwargs)
+
+    if not out:
+        log.warning('No metadata found for: %s', fpath or dbID)
+        return None
 
     log.debug('Found metadata: %s', out)
 

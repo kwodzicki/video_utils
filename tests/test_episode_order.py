@@ -13,7 +13,9 @@ Problem numbers and decision letters match the ep_order plan.
 
 import logging
 from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -381,6 +383,72 @@ def test_one_login(tvdb: 'FakeTVDb') -> None:
     assert tvdb.logins == 1
 
 
+def test_one_login_with_threads(
+        tvdb: 'FakeTVDb',
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Threads that need a login at the same time still share one"""
+
+    def slow_login(*args, **kwargs) -> 'FakeTVDb':
+        Event().wait(0.05)
+        return tvdb.login()
+
+    monkeypatch.setattr(api.tvdb_api, 'TVDB', slow_login)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        clients = list(pool.map(lambda _: videotagger.TVDb().tvdb, range(4)))
+
+    assert clients == [tvdb] * 4
+    assert tvdb.logins == 1
+
+
+def test_login_recovers(tvdb: 'FakeTVDb') -> None:
+    """A failed login is not remembered"""
+
+    tvdb.failing = 'login'
+    assert _search('Pilot', (1, 1), order='official') == []
+
+    tvdb.failing = None
+    assert _only(_search('Pilot', (1, 1), order='official')).id == PILOT
+
+
+@pytest.mark.parametrize('failing, logins', [(None, 2), ('login', 1)])
+def test_old_login(
+        tvdb: 'FakeTVDb',
+        monkeypatch: pytest.MonkeyPatch,
+        failing: str | None,
+        logins: int,
+) -> None:
+    """An old login is replaced, but is still used if that fails"""
+
+    assert videotagger.TVDb().tvdb is tvdb
+
+    later = api.time.monotonic() + api.TVDB_LOGIN_LIFETIME + 1
+    monkeypatch.setattr(api.time, 'monotonic', lambda: later)
+    tvdb.failing = failing
+
+    assert videotagger.TVDb().tvdb is tvdb
+    assert tvdb.logins == logins
+
+
+def test_movie_not_found(tvdb: 'FakeTVDb') -> None:
+    """There is no metadata for a movie that does not exist"""
+
+    assert videotagger.getMetaData(dbID='tvdb999') is None
+
+
+def test_no_metadata_if_not_found(
+        tvdb: 'FakeTVDb',
+        tagged: list[dict],
+) -> None:
+    """Tags without a title are never written, even without a check first"""
+
+    episode = TVDbEpisode(DBID, 4, 99)
+
+    assert episode.metadata() is None
+    assert not episode.write_tags('file.mkv')
+    assert tagged == []
+
+
 def test_episode_not_found_is_false(tvdb: 'FakeTVDb') -> None:
     """Code such as 'if metadata:' can tell if an episode was found"""
 
@@ -579,8 +647,8 @@ def tvdb(monkeypatch: pytest.MonkeyPatch) -> FakeTVDb:
     monkeypatch.setattr(api.tvdb_api, 'TVDB', fake.login)
     monkeypatch.setattr(videotagger.time, 'sleep', lambda _: None)
 
-    # This is created on import, and would keep the login from another test
-    monkeypatch.setattr(plex_utils, '_tvdb', videotagger.TVDb())
+    # The login is shared, so would keep using the fake from another test
+    monkeypatch.setattr(api.BaseAPI, '_tvdb_client', None)
     return fake
 
 

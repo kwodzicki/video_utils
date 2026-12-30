@@ -75,6 +75,11 @@ class BaseItem(BaseAPI):
 
         return self._isPerson
 
+    def __bool__(self) -> bool:
+        """False if there is no data; i.e., the item was not found"""
+
+        return bool(self._data)
+
     def __contains__(self, key):
         return key in self._data
 
@@ -530,10 +535,13 @@ class BaseItem(BaseAPI):
             **kwargs
 
         Returns:
-            dict: Metadata in internal, standard format
+            dict: Metadata in internal, standard format. None if there is
+                no data for the item
 
         """
 
+        if not self:
+            return None
         if self.isEpisode:
             return self._episodeData(**kwargs)
         if self.isMovie:
