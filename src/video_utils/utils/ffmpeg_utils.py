@@ -121,15 +121,14 @@ class FFMetaData:
             If one (1) input:
                 Must be Chapter instance
             If three (3) inputs:
-                start  : Start time of chapter (float or datetime.timedelta)
-                end    : End time of chapter (float or datetime.timedelta)
+                start  : Start time in seconds (int, float or datetime.timedelta)
+                end    : End time in seconds (int, float or datetime.timedelta)
                 title  : Chapter title (str)
 
         Keyword arguments:
             time_base : String of form 'num/den’, where num and den are
-                integers. If the time_base is missing then start/end times
-                are assumed to be in nanosecond. Ignored if NOT three (3)
-                inputs.
+                integers. Defaults to nanosecond precision (1/1000000000).
+                Ignored if NOT three (3) inputs.
 
         Returns:
             None
@@ -139,10 +138,11 @@ class FFMetaData:
         if len(args) == 1:
             chapter = args[0]
         elif len(args) == 3:
-            if isinstance(args[0], timedelta):
-                start = args[0].total_seconds()
-            if isinstance(args[1], timedelta):
-                end = args[1].total_seconds()
+            start, end, title = args
+            if isinstance(start, timedelta):
+                start = start.total_seconds()
+            if isinstance(end, timedelta):
+                end = end.total_seconds()
 
             chapter = Chapter()
             time_base = kwargs.get('time_base', TIME_BASE)
@@ -156,12 +156,11 @@ class FFMetaData:
                     "time_base must be a string of format 'num/den'!",
                 )
             chapter.time_base = time_base
-            # Get total seconds from timedelta, apply factor,
-            # then convert to integer
+            # Convert seconds to integer time_base units
             chapter.start = round(start * factor)
             # Do same for end time
             chapter.end = round(end * factor)
-            chapter.title = args[2]
+            chapter.title = title
         else:
             raise Exception("Incorrect number of arguments!")
 
